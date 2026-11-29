@@ -37,7 +37,11 @@ type options struct {
 	input   string
 	db      string
 	output  string
+	addr    string
+	code    string
 }
+
+const usageText = "usage: linkctl {import -in FILE -db FILE | export -db FILE [-out FILE] | resolve [-addr HOST:PORT] CODE | config | version}"
 
 func run(ctx context.Context, args []string, env func(string) (string, bool), stdout, stderr io.Writer) int {
 	if env == nil {
@@ -85,6 +89,8 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 			logger.Error("export failed", "error", err)
 			return 1
 		}
+	case "resolve":
+		return resolveCode(ctx, opts.addr, opts.code, stdout, diagnostics, logger)
 	case "config":
 		cfg, err := config.NewEnvLoader(env).Load(ctx)
 		if err != nil {
@@ -152,7 +158,7 @@ func (w *diagnosticWriter) redactAttr(_ []string, attr slog.Attr) slog.Attr {
 
 func parseOptions(args []string, stderr io.Writer) (options, error) {
 	if len(args) == 0 {
-		return options{}, errors.New("usage: linkctl {import -in FILE -db FILE | export -db FILE [-out FILE] | config | version}")
+		return options{}, errors.New(usageText)
 	}
 	opts := options{command: args[0]}
 	flags := flag.NewFlagSet(opts.command, flag.ContinueOnError)
@@ -164,12 +170,24 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	case "export":
 		flags.StringVar(&opts.db, "db", "", "JSON Lines database (required)")
 		flags.StringVar(&opts.output, "out", "", "CSV output file (default stdout)")
+	case "resolve":
+		flags.StringVar(&opts.addr, "addr", defaultResolveAddr, "resolver address HOST:PORT")
 	case "config", "version":
 	default:
-		return options{}, errors.New("unknown command; use import, export, config or version")
+		return options{}, errors.New("unknown command; use import, export, resolve, config or version")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return options{}, fmt.Errorf("parse %s flags: %w", opts.command, err)
+	}
+	if opts.command == "resolve" {
+		if flags.NArg() != 1 {
+			return options{}, errors.New("usage: linkctl resolve [-addr HOST:PORT] CODE; exactly one CODE is required")
+		}
+		opts.code = flags.Arg(0)
+		if err := validateCode(opts.code); err != nil {
+			return options{}, err
+		}
+		return opts, nil
 	}
 	if flags.NArg() != 0 {
 		return options{}, errors.New("unexpected positional arguments")
