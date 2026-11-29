@@ -2,7 +2,7 @@
 
 A URL shortener with real-time click analytics, built incrementally as the course project for **Golang for developers**.
 
-The design is specified in the project TDD; this repository implements the first four homework assignments on top of the course skeleton.
+The design is specified in the project TDD; this repository implements the homework assignments so far on top of the course skeleton.
 
 ## Current state
 
@@ -12,7 +12,9 @@ Homework 3 adds context cancellation, a configurable first link ID, validated en
 
 Homework 4 adds a concurrency-safe generic LRU, a byte-ordered trie, a bounded top-N heap, and a six-character code generator with an injected random reader. The generator combines 19 random bits with a wrapping 16-bit counter; it remains separate from the Service's sequential ID-derived codes. `link.WithCache` optionally enables lookup caching: successful store lookups populate the cache, hits still undergo expiry checks, and successful deletions invalidate cached entries. Shorten and List do not touch the cache. Later course milestones retain their skeleton implementations.
 
-Run `make test` to test both modules with the race detector. Try the demo with `go run ./cmd/linkforge https://example.com ftp://nope https://go.dev`; invalid addresses are reported on stderr, and valid links receive consecutive IDs.
+Homework 6 adds the `linkforged` service binary with a line-based TCP resolver and graceful shutdown, the `linkctl resolve` client command, and a Docker image.
+
+Run `make test` to test both modules with the race detector.
 
 The skeleton interfaces and their no-op implementations remain in place. Types shared by several interfaces live in the package's `model.go`.
 
@@ -79,12 +81,34 @@ LF_JWT_SECRET='development-only-secret-at-least-32-bytes' \
 
 The `config` command reports all validation problems together. On success it logs the configuration with `pg_dsn`, `mongo_uri`, and `jwt_secret` replaced by `[redacted]`. Import, export, and version require only a valid log level; they do not require the database credentials or JWT secret.
 
+## TCP resolver and Docker
+
+`linkforged -db FILE` loads the database into memory and answers on `LF_TCP_ADDR` (default `:7070`) with one line per request:
+
+| Request | Answer |
+|---|---|
+| `PING` | `PONG` |
+| `RESOLVE <code>` | `OK <target>`, `ERR not_found` (unknown or expired), or `ERR internal` |
+| `QUIT` | the server closes the connection |
+| anything else | `ERR bad_request`; a line over 4096 bytes gets `ERR line_too_long` and the connection is closed |
+
+```bash
+go run ./cmd/linkctl import -in urls.txt -db links.jsonl
+docker build -t linkforged .
+docker run --rm -p 7070:7070 -v "$PWD/links.jsonl:/data/links.jsonl:ro" \
+  -e LF_PG_DSN=unused -e LF_MONGO_URI=unused \
+  -e LF_JWT_SECRET=0123456789abcdef0123456789abcdef \
+  linkforged -db /data/links.jsonl
+go run ./cmd/linkctl resolve 000001
+```
+
+`docker stop` sends `SIGTERM` straight to `linkforged`, because the `ENTRYPOINT` uses the exec form. The server stops accepting connections and closes idle ones at once. A command already in progress is finished and answered before its connection closes, all within a 15-second shutdown limit.
+
 ## Layout
 
 ```
-cmd/      linkforged        service binary — prints its version, nothing more
-          linkctl           operator CLI   — import, export, config, version
-          linkforge         URL-shortening demo backed by an in-memory store
+cmd/      linkforged/       service binary — loads the database, serves the TCP resolver
+          linkctl           operator CLI   — import, export, resolve, config, version
 
 pkg/                        reusable libraries — a separate Go module
   shortid/  Codec           base62 codec contract                      M1
@@ -109,9 +133,12 @@ internal/                   application code
             Verifier        token validation for middleware            M9
             UserStore       account persistence                        M7
   transport/Server          uniform listener lifecycle                 M6 / M8
+  transport/tcp/            line-based TCP resolver, graceful shutdown M6
   config/   Loader          environment-only configuration             M3
   linkio/                   target files, JSON Lines, CSV               M3
   observability/Metrics     counters and histograms                    M10
+
+Dockerfile                  multi-stage build of linkforged, distroless M6
 ```
 
 The `pkg/` tree is a second module so that reusable libraries stay free of any dependency on application code; `go.work` ties the two together for local development.
