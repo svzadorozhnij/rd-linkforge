@@ -11,6 +11,11 @@ import (
 
 var ErrDuplicateID = errors.New("store: duplicate id")
 
+// Store is an in-memory link store backed by plain maps.
+//
+// Create and Delete are not safe for concurrent use. ByCode only reads, so it
+// may be called from many goroutines at once, as long as nobody calls Create
+// or Delete at the same time.
 type Store struct {
 	byID   map[uint64]link.Link
 	byCode map[string]uint64

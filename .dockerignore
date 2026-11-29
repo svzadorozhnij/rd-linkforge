@@ -1,0 +1,20 @@
+# Version control and CI
+.git
+.github
+
+# Local database and import files
+*.jsonl
+*.csv
+*.txt
+
+# Build output, editors and local state
+bin
+*.test
+*.out
+*.prof
+.idea
+.vscode
+.claude
+.env
+.env.*
+.DS_Store

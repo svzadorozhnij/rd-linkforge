@@ -10,6 +10,11 @@ import (
 	"github.com/skskuzan/rd-linkforge/internal/base62"
 )
 
+// Service is the link use-case layer: it shortens, resolves and deletes links.
+//
+// Shorten and Delete are not safe for concurrent use. Resolve only reads (the
+// store and a concurrency-safe cache), so it may be called from many
+// goroutines at once, as long as nobody calls Shorten or Delete at the same time.
 type Service struct {
 	store  Store
 	cache  Cache
