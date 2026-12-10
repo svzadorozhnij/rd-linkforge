@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,19 +15,21 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/skskuzan/rd-linkforge/internal/config"
 	"github.com/skskuzan/rd-linkforge/internal/link"
-	"github.com/skskuzan/rd-linkforge/internal/linkio"
-	"github.com/skskuzan/rd-linkforge/internal/store"
+	"github.com/skskuzan/rd-linkforge/internal/store/postgres"
 	"github.com/skskuzan/rd-linkforge/internal/transport"
 	"github.com/skskuzan/rd-linkforge/internal/transport/tcp"
 	"github.com/skskuzan/rd-linkforge/pkg/cache"
+	"github.com/skskuzan/rd-linkforge/pkg/shortid"
 )
 
 // shutdownTimeout bounds the graceful shutdown of the listeners.
 const shutdownTimeout = 15 * time.Second
 
-const usage = "usage: linkforged -db FILE"
+const usage = "usage: linkforged (configuration comes from LF_* environment variables)"
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -43,17 +46,11 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	fs := flag.NewFlagSet("linkforged", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	fs.Usage = func() { _, _ = fmt.Fprintln(stderr, usage) }
-	db := fs.String("db", "", "path of the JSON Lines link database (required)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
 		}
 		return 2 // the flag package has already printed the error and the usage
-	}
-	if *db == "" {
-		_, _ = fmt.Fprintln(stderr, "linkforged: -db is required")
-		fs.Usage()
-		return 2
 	}
 	if fs.NArg() > 0 {
 		fmt.Fprintf(stderr, "linkforged: unexpected argument %q\n", fs.Arg(0))
@@ -80,25 +77,30 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 		return 1
 	}
 
-	st, count, err := loadStore(ctx, *db)
+	pool, err := connectPostgres(ctx, cfg.PGDSN)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, err)
 		return 1
 	}
+	defer pool.Close()
 
 	lru, err := cache.NewLRU[string, link.Link](cfg.CacheSize)
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "create cache:", err)
 		return 1
 	}
-	svc := link.NewService(st, link.WithCache(lru))
+	svc := link.NewService(
+		postgres.NewLinkStore(pool),
+		link.WithCache(lru),
+		link.WithCodeGenerator(shortid.NewCodeGenerator(rand.Reader)),
+	)
 
 	var srv transport.Server = tcp.NewServer(cfg.TCPAddr, svc, tcp.WithLogger(logger))
 	if err := srv.Start(ctx); err != nil {
 		_, _ = fmt.Fprintln(stderr, "start resolver:", err)
 		return 1
 	}
-	logger.Info("resolver started", "addr", srv.Addr(), "links", count)
+	logger.Info("resolver started", "addr", srv.Addr())
 
 	<-ctx.Done()
 
@@ -113,18 +115,21 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	return 0
 }
 
-// loadStore reads the database file into a new in-memory store and returns
-// the store and the number of links in it.
-func loadStore(ctx context.Context, path string) (*store.Store, int, error) {
-	links, err := linkio.LoadFile(path)
+// connectPostgres opens a pool, checks that the database answers and applies the schema.
+// Its errors never carry the DSN: it holds the password.
+func connectPostgres(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
+	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		return nil, 0, fmt.Errorf("load database: %w", err)
+		// A parse error quotes the DSN, so only say which variable is wrong.
+		return nil, errors.New("connect to postgres: LF_PG_DSN is not a valid connection string")
 	}
-	st := store.New()
-	for _, l := range links {
-		if _, err := st.Create(ctx, l); err != nil {
-			return nil, 0, fmt.Errorf("restore link %d (%q): %w", l.ID, l.Code, err)
-		}
+	if err := pool.Ping(ctx); err != nil {
+		pool.Close()
+		return nil, fmt.Errorf("connect to postgres: %w", err)
 	}
-	return st, len(links), nil
+	if err := postgres.Migrate(ctx, pool); err != nil {
+		pool.Close()
+		return nil, err // Migrate's error already starts with "migrate:"
+	}
+	return pool, nil
 }

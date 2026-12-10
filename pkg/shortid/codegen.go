@@ -3,11 +3,14 @@ package shortid
 import (
 	"fmt"
 	"io"
+	"sync"
 )
 
 // CodeGenerator combines 19 random bits with a wrapping 16-bit counter.
-// It is not safe for concurrent use. Construct it with NewCodeGenerator.
+// It is safe for concurrent use: a mutex guards the reader and the counter.
+// Construct it with NewCodeGenerator.
 type CodeGenerator struct {
+	mu      sync.Mutex
 	random  io.Reader
 	counter uint16
 }
@@ -22,6 +25,9 @@ func NewCodeGenerator(random io.Reader) *CodeGenerator {
 // Next returns a six-character base62 code. A read failure leaves the counter
 // unchanged and is returned with its original cause wrapped.
 func (g *CodeGenerator) Next() (string, error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
 	var data [3]byte
 	if _, err := io.ReadFull(g.random, data[:]); err != nil {
 		return "", fmt.Errorf("shortid: read random bytes: %w", err)

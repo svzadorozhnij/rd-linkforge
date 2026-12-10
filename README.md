@@ -14,6 +14,8 @@ Homework 4 adds a concurrency-safe generic LRU, a byte-ordered trie, a bounded t
 
 Homework 6 adds the `linkforged` service binary with a line-based TCP resolver and graceful shutdown, the `linkctl resolve` client command, and a Docker image.
 
+Homework 7 moves links and users into PostgreSQL and click events into MongoDB. `linkforged` now serves links from PostgreSQL, and with `link.WithCodeGenerator` the Service takes random codes from the generator while the database assigns IDs.
+
 Run `make test` to test both modules with the race detector.
 
 The skeleton interfaces and their no-op implementations remain in place. Types shared by several interfaces live in the package's `model.go`.
@@ -83,7 +85,7 @@ The `config` command reports all validation problems together. On success it log
 
 ## TCP resolver and Docker
 
-`linkforged -db FILE` loads the database into memory and answers on `LF_TCP_ADDR` (default `:7070`) with one line per request:
+`linkforged` takes no arguments: it connects to PostgreSQL (`LF_PG_DSN`), applies the schema and answers on `LF_TCP_ADDR` (default `:7070`) with one line per request:
 
 | Request | Answer |
 |---|---|
@@ -93,21 +95,34 @@ The `config` command reports all validation problems together. On success it log
 | anything else | `ERR bad_request`; a line over 4096 bytes gets `ERR line_too_long` and the connection is closed |
 
 ```bash
-go run ./cmd/linkctl import -in urls.txt -db links.jsonl
-docker build -t linkforged .
-docker run --rm -p 7070:7070 -v "$PWD/links.jsonl:/data/links.jsonl:ro" \
-  -e LF_PG_DSN=unused -e LF_MONGO_URI=unused \
-  -e LF_JWT_SECRET=0123456789abcdef0123456789abcdef \
-  linkforged -db /data/links.jsonl
-go run ./cmd/linkctl resolve 000001
+docker compose up -d --build --wait
+docker compose exec postgres psql -U postgres -d linkforge \
+  -c "insert into links (code, target_url, owner_id) values ('hello1', 'https://go.dev', 'u1')"
+go run ./cmd/linkctl resolve hello1
 ```
 
 `docker stop` sends `SIGTERM` straight to `linkforged`, because the `ENTRYPOINT` uses the exec form. The server stops accepting connections and closes idle ones at once. A command already in progress is finished and answered before its connection closes, all within a 15-second shutdown limit.
 
+## Databases
+
+PostgreSQL keeps links and users: they change rarely, and its unique indexes settle a race for the same code or email at the moment of insert. MongoDB keeps click events: there are far more of them, they arrive in batches, never change, and a TTL index drops them after 90 days without a cleanup job.
+
+- `links` — `id bigserial`, unique `code`, index `(owner_id, id)` for an owner's list, one page at a time.
+- `users` — `id uuid`, unique index on `lower(email)`, so `Ann@x.com` and `ann@x.com` are one account.
+- `clicks` (MongoDB) — index `(code, ts)` for a link's clicks in a window, TTL index on `ts`.
+
+```bash
+docker compose up -d --wait postgres mongo
+export LF_TEST_PG_DSN=postgres://postgres:linkforge@localhost:5432/linkforge
+export LF_TEST_MONGO_URI=mongodb://localhost:27017
+go test -race -cover ./...          # database tests are skipped without the two variables
+docker compose up -d --build --wait # the whole service
+```
+
 ## Layout
 
 ```
-cmd/      linkforged/       service binary — loads the database, serves the TCP resolver
+cmd/      linkforged/       service binary — PostgreSQL links, serves the TCP resolver
           linkctl           operator CLI   — import, export, resolve, config, version
 
 pkg/                        reusable libraries — a separate Go module
@@ -124,6 +139,8 @@ internal/                   application code
             Shortener       the domain service behind every transport  M2
             Cache           optional Resolve lookup cache contract     M4
   store/                    in-memory link persistence                 M1 / M2
+  store/postgres/           LinkStore, UserStore, Migrate              M7
+  store/mongodb/            ClickStore with a 90-day TTL index         M7
   base62/                   base62 encoding and decoding               M1 / M2
   click/    Ingester        non-blocking submission from the hot path  M5
             Store           append-only raw event persistence          M7
@@ -139,6 +156,7 @@ internal/                   application code
   observability/Metrics     counters and histograms                    M10
 
 Dockerfile                  multi-stage build of linkforged, distroless M6
+compose.yaml                PostgreSQL, MongoDB and the app            M7
 ```
 
 The `pkg/` tree is a second module so that reusable libraries stay free of any dependency on application code; `go.work` ties the two together for local development.
