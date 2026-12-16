@@ -3,7 +3,9 @@ package main
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"flag"
 	"fmt"
@@ -16,18 +18,32 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/skskuzan/rd-linkforge/internal/auth"
+	"github.com/skskuzan/rd-linkforge/internal/click"
 	"github.com/skskuzan/rd-linkforge/internal/config"
 	"github.com/skskuzan/rd-linkforge/internal/link"
+	"github.com/skskuzan/rd-linkforge/internal/store/mongodb"
 	"github.com/skskuzan/rd-linkforge/internal/store/postgres"
 	"github.com/skskuzan/rd-linkforge/internal/transport"
+	"github.com/skskuzan/rd-linkforge/internal/transport/rest"
 	"github.com/skskuzan/rd-linkforge/internal/transport/tcp"
 	"github.com/skskuzan/rd-linkforge/pkg/cache"
 	"github.com/skskuzan/rd-linkforge/pkg/shortid"
 )
 
-// shutdownTimeout bounds the graceful shutdown of the listeners.
-const shutdownTimeout = 15 * time.Second
+const (
+	// shutdownTimeout bounds the whole graceful shutdown.
+	shutdownTimeout = 15 * time.Second
+	// disconnectTimeout bounds closing the MongoDB client, after the shutdown.
+	disconnectTimeout = 5 * time.Second
+	// cacheTTL bounds how long this instance can serve a link deleted on another one.
+	cacheTTL = 5 * time.Minute
+	// tokenTTL is how long a login lasts.
+	tokenTTL = 15 * time.Minute
+)
 
 const usage = "usage: linkforged (configuration comes from LF_* environment variables)"
 
@@ -84,7 +100,14 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	}
 	defer pool.Close()
 
-	lru, err := cache.NewLRU[string, link.Link](cfg.CacheSize)
+	client, clicks, err := connectMongo(ctx, cfg.MongoURI)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, err)
+		return 1
+	}
+	defer disconnect(client, logger)
+
+	lru, err := cache.NewLRU[string, link.Link](cfg.CacheSize, cache.WithTTL(cacheTTL))
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "create cache:", err)
 		return 1
@@ -95,24 +118,76 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 		link.WithCodeGenerator(shortid.NewCodeGenerator(rand.Reader)),
 	)
 
-	var srv transport.Server = tcp.NewServer(cfg.TCPAddr, svc, tcp.WithLogger(logger))
-	if err := srv.Start(ctx); err != nil {
-		_, _ = fmt.Fprintln(stderr, "start resolver:", err)
+	tokens, err := auth.NewTokens([]byte(cfg.JWTSecret), tokenTTL)
+	if err != nil {
+		_, _ = fmt.Fprintln(stderr, "create tokens:", err)
 		return 1
 	}
-	logger.Info("resolver started", "addr", srv.Addr())
+	accounts := auth.NewService(postgres.NewUserStore(pool), tokens)
+
+	counters := click.NewCounters()
+	pipeline := click.NewPipeline(clicks, click.WithSink(counters))
+	pipeline.Start()
+
+	servers := []transport.Server{
+		tcp.NewServer(cfg.TCPAddr, svc, tcp.WithLogger(logger)),
+		rest.NewServer(cfg.HTTPAddr, svc,
+			rest.WithVerifier(tokens),
+			rest.WithAccounts(accounts),
+			rest.WithIngester(pipeline),
+			rest.WithAggregator(counters),
+			rest.WithIPHashKey(ipHashKey(cfg.JWTSecret)),
+			rest.WithReadiness(func(ctx context.Context) error {
+				return errors.Join(pool.Ping(ctx), client.Ping(ctx, nil))
+			}),
+			rest.WithLogger(logger),
+		),
+	}
+
+	for _, srv := range servers {
+		if err := srv.Start(ctx); err != nil {
+			_, _ = fmt.Fprintln(stderr, "start listener:", err)
+			if err := shutdown(servers, pipeline, counters); err != nil {
+				logger.Error("shutdown failed", "error", err)
+			}
+			return 1
+		}
+		logger.Info("listening", "addr", srv.Addr())
+	}
 
 	<-ctx.Done()
 
-	// ctx is already done, so the shutdown gets a fresh context of its own.
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
-	defer cancel()
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		logger.Error("resolver shutdown failed", "error", err)
+	if err := shutdown(servers, pipeline, counters); err != nil {
+		logger.Error("shutdown failed", "error", err)
 		return 1
 	}
-	logger.Info("resolver stopped")
+	logger.Info("stopped")
 	return 0
+}
+
+// shutdown stops the parts in the order in which a click travels: without servers no new
+// click can arrive, then the pipeline writes the queued ones to MongoDB and to the
+// counters, and only then may the counters stop. A server that never started is fine.
+func shutdown(servers []transport.Server, pipeline *click.Pipeline, counters *click.Counters) error {
+	// The context of run is already done, so the shutdown gets a fresh one of its own.
+	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+
+	var errs []error
+	for _, srv := range servers {
+		errs = append(errs, srv.Shutdown(ctx))
+	}
+	errs = append(errs, pipeline.Shutdown(ctx))
+	counters.Close()
+	return errors.Join(errs...)
+}
+
+// ipHashKey derives the key of the client address hash from the JWT secret, so that one
+// key does not do two jobs.
+func ipHashKey(secret string) []byte {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte("ip-hash"))
+	return mac.Sum(nil)
 }
 
 // connectPostgres opens a pool, checks that the database answers and applies the schema.
@@ -132,4 +207,33 @@ func connectPostgres(ctx context.Context, dsn string) (*pgxpool.Pool, error) {
 		return nil, err // Migrate's error already starts with "migrate:"
 	}
 	return pool, nil
+}
+
+// connectMongo opens a client, checks that the database answers and creates the indexes.
+// Its errors never carry the URI: it holds the password.
+func connectMongo(ctx context.Context, uri string) (*mongo.Client, *mongodb.ClickStore, error) {
+	client, err := mongo.Connect(options.Client().ApplyURI(uri))
+	if err != nil {
+		// A parse error can quote the URI, so only say which variable is wrong.
+		return nil, nil, errors.New("connect to mongodb: LF_MONGO_URI is not a valid connection string")
+	}
+	store := mongodb.NewClickStore(client.Database("linkforge"))
+	err = client.Ping(ctx, nil)
+	if err == nil {
+		err = store.EnsureIndexes(ctx)
+	}
+	if err != nil {
+		closeCtx, cancel := context.WithTimeout(context.Background(), disconnectTimeout)
+		defer cancel()
+		return nil, nil, fmt.Errorf("connect to mongodb: %w", errors.Join(err, client.Disconnect(closeCtx)))
+	}
+	return client, store, nil
+}
+
+func disconnect(client *mongo.Client, logger *slog.Logger) {
+	ctx, cancel := context.WithTimeout(context.Background(), disconnectTimeout)
+	defer cancel()
+	if err := client.Disconnect(ctx); err != nil {
+		logger.Error("disconnect from mongodb failed", "error", err)
+	}
 }
