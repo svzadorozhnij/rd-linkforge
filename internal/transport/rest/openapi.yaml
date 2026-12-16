@@ -1,0 +1,361 @@
+openapi: 3.0.3
+info:
+  title: Linkforge API
+  version: 1.0.0
+  description: URL shortener with click statistics.
+servers:
+  - url: http://localhost:8080
+paths:
+  /{code}:
+    get:
+      summary: Follow a short link
+      description: Redirects to the target of the link and counts the click.
+      parameters:
+        - $ref: '#/components/parameters/Code'
+      responses:
+        '302':
+          description: Redirect to the target.
+          headers:
+            Location:
+              schema:
+                type: string
+        '404':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+  /api/v1/auth/register:
+    post:
+      summary: Register a user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '201':
+          description: The user was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+        '400':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+  /api/v1/auth/login:
+    post:
+      summary: Log in and get an access token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Credentials'
+      responses:
+        '200':
+          description: The access token.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccessToken'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+  /api/v1/links:
+    post:
+      summary: Create a link
+      security:
+        - bearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateLink'
+      responses:
+        '201':
+          description: The link was created.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Link'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '409':
+          $ref: '#/components/responses/Error'
+    get:
+      summary: List the links of the owner
+      security:
+        - bearer: []
+      parameters:
+        - name: cursor
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: One page of links, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LinkPage'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+  /api/v1/links/{code}:
+    get:
+      summary: Get a link
+      security:
+        - bearer: []
+      parameters:
+        - $ref: '#/components/parameters/Code'
+      responses:
+        '200':
+          description: The link.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Link'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+        '410':
+          $ref: '#/components/responses/Error'
+    delete:
+      summary: Delete a link
+      security:
+        - bearer: []
+      parameters:
+        - $ref: '#/components/parameters/Code'
+      responses:
+        '204':
+          description: The link was deleted.
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/v1/links/{code}/stats:
+    get:
+      summary: Clicks of a link over time
+      security:
+        - bearer: []
+      parameters:
+        - $ref: '#/components/parameters/Code'
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+        - name: granularity
+          in: query
+          schema:
+            type: string
+            enum: [hour, day]
+            default: hour
+      responses:
+        '200':
+          description: The buckets that have clicks, oldest first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Series'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+        '403':
+          $ref: '#/components/responses/Error'
+        '404':
+          $ref: '#/components/responses/Error'
+  /api/v1/stats/top:
+    get:
+      summary: The most clicked links
+      security:
+        - bearer: []
+      parameters:
+        - name: n
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 10
+        - $ref: '#/components/parameters/From'
+        - $ref: '#/components/parameters/To'
+      responses:
+        '200':
+          description: The best links, most clicks first.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Top'
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
+  /healthz:
+    get:
+      summary: Is the process alive
+      responses:
+        '200':
+          description: The process is alive.
+  /readyz:
+    get:
+      summary: Can the service do its work now
+      responses:
+        '200':
+          description: The service and its databases are ready.
+        '503':
+          description: Something that the service needs does not answer.
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    Code:
+      name: code
+      in: path
+      required: true
+      schema:
+        type: string
+    From:
+      name: from
+      in: query
+      description: Start of the window, RFC 3339. Default is 24 hours before `to`.
+      schema:
+        type: string
+        format: date-time
+    To:
+      name: to
+      in: query
+      description: End of the window, RFC 3339. Default is now.
+      schema:
+        type: string
+        format: date-time
+  responses:
+    Error:
+      description: The error.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Credentials:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          example: ann@example.com
+        password:
+          type: string
+          minLength: 8
+          maxLength: 72
+    User:
+      type: object
+      properties:
+        id:
+          type: string
+        email:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    AccessToken:
+      type: object
+      properties:
+        access_token:
+          type: string
+        expires_in:
+          type: integer
+          description: Seconds until the token expires.
+    CreateLink:
+      type: object
+      required: [target]
+      properties:
+        target:
+          type: string
+          example: https://example.com/page
+        alias:
+          type: string
+          example: my-link
+        expires_at:
+          type: string
+          format: date-time
+    Link:
+      type: object
+      properties:
+        code:
+          type: string
+        target:
+          type: string
+        owner_id:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        expires_at:
+          type: string
+          format: date-time
+    LinkPage:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/Link'
+        next_cursor:
+          type: string
+    Series:
+      type: object
+      properties:
+        code:
+          type: string
+        granularity:
+          type: string
+        buckets:
+          type: array
+          items:
+            type: object
+            properties:
+              start:
+                type: string
+                format: date-time
+              clicks:
+                type: integer
+    Top:
+      type: object
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            properties:
+              code:
+                type: string
+              clicks:
+                type: integer
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              enum: [not_found, expired, forbidden, unauthorized, alias_taken, email_taken, validation_failed, internal]
+            message:
+              type: string
