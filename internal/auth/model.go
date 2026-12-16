@@ -19,16 +19,14 @@ type Credentials struct {
 	Password string
 }
 
-// Claims is the verified content of an access token.
+// Claims is what a verified token asserts.
 type Claims struct {
 	UserID    string
-	Email     string
-	IssuedAt  time.Time
 	ExpiresAt time.Time
 }
 
 // Token is an issued access token and its expiry.
 type Token struct {
-	AccessToken string
-	ExpiresAt   time.Time
+	Value     string
+	ExpiresAt time.Time
 }
