@@ -10,7 +10,7 @@ build: ## Compile all packages in the workspace
 
 .PHONY: test
 test: ## Run tests with the race detector
-	go test -race ./...
+	go test -race -p 1 ./... # the database tests of several packages share one database
 	cd pkg && go test -race ./...
 
 .PHONY: cover

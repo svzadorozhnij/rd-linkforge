@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -55,7 +54,7 @@ func (s *UserStore) ByEmail(ctx context.Context, email string) (auth.User, error
 		 WHERE lower(email) = lower($1)`,
 		email,
 	).Scan(&u.ID, &u.Email, &u.PasswordHash, &u.CreatedAt)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if noSuchRow(err) {
 		return auth.User{}, fmt.Errorf("find user: %w", auth.ErrUserNotFound)
 	}
 	if err != nil {

@@ -115,7 +115,7 @@ PostgreSQL keeps links and users: they change rarely, and its unique indexes set
 docker compose up -d --wait postgres mongo
 export LF_TEST_PG_DSN=postgres://postgres:linkforge@localhost:5432/linkforge
 export LF_TEST_MONGO_URI=mongodb://localhost:27017
-go test -race -cover ./...          # database tests are skipped without the two variables
+go test -race -cover -p 1 ./...     # -p 1: the packages share one database; skipped without the variables
 docker compose up -d --build --wait # the whole service
 ```
 

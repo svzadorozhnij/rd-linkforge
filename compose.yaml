@@ -35,3 +35,4 @@ services:
       LF_JWT_SECRET: 0123456789abcdef0123456789abcdef
     ports:
       - "7070:7070"
+      - "8080:8080"
