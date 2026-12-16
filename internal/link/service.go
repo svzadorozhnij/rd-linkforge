@@ -10,14 +10,24 @@ import (
 	"github.com/skskuzan/rd-linkforge/internal/base62"
 )
 
+// maxShortenAttempts bounds how many codes Shorten tries before it gives up on a taken one.
+const maxShortenAttempts = 3
+
+// CodeGenerator hands out random short codes. A generator is safe for concurrent use.
+type CodeGenerator interface {
+	Next() (string, error)
+}
+
 // Service is the link use-case layer: it shortens, resolves and deletes links.
 //
-// Shorten and Delete are not safe for concurrent use. Resolve only reads (the
-// store and a concurrency-safe cache), so it may be called from many
-// goroutines at once, as long as nobody calls Shorten or Delete at the same time.
+// Resolve, List and Delete may be called from many goroutines at once when the
+// store and the cache allow it. So may Shorten when a CodeGenerator is set,
+// because then the in-memory counter is not used; without one, Shorten is not
+// safe for concurrent use.
 type Service struct {
 	store  Store
 	cache  Cache
+	codes  CodeGenerator
 	nextID uint64
 	now    func() time.Time
 }
@@ -31,7 +41,12 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 	if req.OwnerID == "" {
 		return Link{}, ErrEmptyOwner
 	}
-	link, err := New(s.nextID, req.Target)
+	id := s.nextID
+	if s.codes != nil {
+		// With a generator the store assigns the ID, and the counter stays untouched.
+		id = 0
+	}
+	link, err := New(id, req.Target)
 	if err != nil {
 		return Link{}, err
 	}
@@ -48,7 +63,10 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 	link.OwnerID = req.OwnerID
 	link.ExpiresAt = req.ExpiresAt
 	link.CreatedAt = now.UTC()
-	for range 3 {
+	if s.codes != nil {
+		return s.shortenGenerated(ctx, link, req.Alias)
+	}
+	for range maxShortenAttempts {
 		link.ID = s.nextID
 		link.Code = req.Alias
 		if link.Code == "" {
@@ -68,6 +86,38 @@ func (s *Service) Shorten(ctx context.Context, req ShortenRequest) (Link, error)
 		s.nextID++
 	}
 	return Link{}, &AliasError{Alias: link.Code, Err: ErrAliasTaken}
+}
+
+// shortenGenerated creates link with ID 0 so the store assigns it. A caller's alias is
+// used as is; otherwise codes come from the generator, and a taken one is retried.
+func (s *Service) shortenGenerated(ctx context.Context, link Link, alias string) (Link, error) {
+	if alias != "" {
+		link.Code = alias
+		created, err := s.store.Create(ctx, link)
+		if errors.Is(err, ErrAliasTaken) {
+			return Link{}, &AliasError{Alias: alias, Err: err}
+		}
+		if err != nil {
+			return Link{}, fmt.Errorf("create link: %w", err)
+		}
+		return created, nil
+	}
+
+	var err error
+	for range maxShortenAttempts {
+		if link.Code, err = s.codes.Next(); err != nil {
+			return Link{}, fmt.Errorf("generate code: %w", err)
+		}
+		var created Link
+		created, err = s.store.Create(ctx, link)
+		if err == nil {
+			return created, nil
+		}
+		if !errors.Is(err, ErrAliasTaken) {
+			return Link{}, fmt.Errorf("create link: %w", err)
+		}
+	}
+	return Link{}, fmt.Errorf("no free code after %d attempts: %w", maxShortenAttempts, err)
 }
 
 func (s *Service) Resolve(ctx context.Context, code string) (Link, error) {
@@ -143,6 +193,14 @@ func WithFirstID(id uint64) Option {
 		if id >= 1 {
 			s.nextID = id
 		}
+	}
+}
+
+// WithCodeGenerator makes Shorten take generated codes from g, and leave the ID to the
+// store: a link is created with ID 0 and the store returns it with the ID it assigned.
+func WithCodeGenerator(g CodeGenerator) Option {
+	return func(s *Service) {
+		s.codes = g
 	}
 }
 

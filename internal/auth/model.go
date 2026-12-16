@@ -7,7 +7,7 @@ import "time"
 // User is an account that owns links. PasswordHash is never serialised onto a
 // transport.
 type User struct {
-	ID           string
+	ID           string // a UUID, assigned by the database
 	Email        string
 	PasswordHash string
 	CreatedAt    time.Time
