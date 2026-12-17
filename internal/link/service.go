@@ -18,6 +18,12 @@ type CodeGenerator interface {
 	Next() (string, error)
 }
 
+// Metrics is told whether a lookup was answered by the cache. It must be safe for
+// concurrent use.
+type Metrics interface {
+	ObserveCacheLookup(hit bool)
+}
+
 // Service is the link use-case layer: it shortens, resolves and deletes links.
 //
 // Resolve, List and Delete may be called from many goroutines at once when the
@@ -25,11 +31,12 @@ type CodeGenerator interface {
 // because then the in-memory counter is not used; without one, Shorten is not
 // safe for concurrent use.
 type Service struct {
-	store  Store
-	cache  Cache
-	codes  CodeGenerator
-	nextID uint64
-	now    func() time.Time
+	store   Store
+	cache   Cache
+	metrics Metrics // nil records nothing
+	codes   CodeGenerator
+	nextID  uint64
+	now     func() time.Time
 }
 
 var _ Shortener = (*Service)(nil)
@@ -128,6 +135,9 @@ func (s *Service) Resolve(ctx context.Context, code string) (Link, error) {
 	var hit bool
 	if s.cache != nil {
 		l, hit = s.cache.Get(code)
+		if s.metrics != nil {
+			s.metrics.ObserveCacheLookup(hit)
+		}
 	}
 	if !hit {
 		var err error
@@ -184,6 +194,13 @@ type Option func(*Service)
 func WithClock(now func() time.Time) Option {
 	return func(s *Service) {
 		s.now = now
+	}
+}
+
+// WithMetrics sets where the cache lookups of Resolve are recorded.
+func WithMetrics(m Metrics) Option {
+	return func(s *Service) {
+		s.metrics = m
 	}
 }
 
