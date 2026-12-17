@@ -36,12 +36,13 @@ type options struct {
 	command string
 	input   string
 	db      string
+	api     string
 	output  string
 	addr    string
 	code    string
 }
 
-const usageText = "usage: linkctl {import -in FILE -db FILE | export -db FILE [-out FILE] | resolve [-addr HOST:PORT] CODE | config | version}"
+const usageText = "usage: linkctl {import -in FILE -db FILE | import -in FILE -api URL | export -db FILE [-out FILE] | resolve [-addr HOST:PORT] CODE | ping [-addr HOST:PORT] | config | version}"
 
 func run(ctx context.Context, args []string, env func(string) (string, bool), stdout, stderr io.Writer) int {
 	if env == nil {
@@ -72,7 +73,15 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 
 	switch opts.command {
 	case "import":
-		imported, skipped, err := importLinks(ctx, opts, logger)
+		var (
+			imported, skipped int
+			err               error
+		)
+		if opts.api != "" {
+			imported, skipped, err = importToAPI(ctx, opts, env, logger)
+		} else {
+			imported, skipped, err = importLinks(ctx, opts, logger)
+		}
 		if err != nil {
 			logger.Error("import failed", "error", err)
 			return 1
@@ -91,6 +100,8 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 		}
 	case "resolve":
 		return resolveCode(ctx, opts.addr, opts.code, stdout, diagnostics, logger)
+	case "ping":
+		return ping(ctx, opts.addr, stdout, diagnostics, logger)
 	case "config":
 		cfg, err := config.NewEnvLoader(env).Load(ctx)
 		if err != nil {
@@ -119,7 +130,7 @@ type diagnosticWriter struct {
 
 func newDiagnosticWriter(output io.Writer, env func(string) (string, bool)) *diagnosticWriter {
 	var replacements []string
-	for _, key := range []string{"LF_PG_DSN", "LF_MONGO_URI", "LF_JWT_SECRET"} {
+	for _, key := range []string{"LF_PG_DSN", "LF_MONGO_URI", "LF_JWT_SECRET", passwordKey} {
 		if value, ok := env(key); ok && strings.TrimSpace(value) != "" {
 			replacements = append(replacements, value, "[redacted]", strings.TrimSpace(value), "[redacted]")
 		}
@@ -166,15 +177,16 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	switch opts.command {
 	case "import":
 		flags.StringVar(&opts.input, "in", "", "target text file (required)")
-		flags.StringVar(&opts.db, "db", "", "JSON Lines database (required)")
+		flags.StringVar(&opts.db, "db", "", "JSON Lines database (this or -api is required)")
+		flags.StringVar(&opts.api, "api", "", "address of a running service, such as http://localhost:8080")
 	case "export":
 		flags.StringVar(&opts.db, "db", "", "JSON Lines database (required)")
 		flags.StringVar(&opts.output, "out", "", "CSV output file (default stdout)")
-	case "resolve":
+	case "resolve", "ping":
 		flags.StringVar(&opts.addr, "addr", defaultResolveAddr, "resolver address HOST:PORT")
 	case "config", "version":
 	default:
-		return options{}, errors.New("unknown command; use import, export, resolve, config or version")
+		return options{}, errors.New("unknown command; use import, export, resolve, ping, config or version")
 	}
 	if err := flags.Parse(args[1:]); err != nil {
 		return options{}, fmt.Errorf("parse %s flags: %w", opts.command, err)
@@ -192,8 +204,11 @@ func parseOptions(args []string, stderr io.Writer) (options, error) {
 	if flags.NArg() != 0 {
 		return options{}, errors.New("unexpected positional arguments")
 	}
-	if opts.command == "import" && (strings.TrimSpace(opts.input) == "" || strings.TrimSpace(opts.db) == "") {
-		return options{}, errors.New("usage: linkctl import -in FILE -db FILE; both flags are required")
+	if opts.command == "import" {
+		hasDB, hasAPI := strings.TrimSpace(opts.db) != "", strings.TrimSpace(opts.api) != ""
+		if strings.TrimSpace(opts.input) == "" || hasDB == hasAPI {
+			return options{}, errors.New("usage: linkctl import -in FILE {-db FILE | -api URL}; -in and exactly one of -db and -api are required")
+		}
 	}
 	if opts.command == "export" && strings.TrimSpace(opts.db) == "" {
 		return options{}, errors.New("usage: linkctl export -db FILE [-out FILE]; -db is required")
