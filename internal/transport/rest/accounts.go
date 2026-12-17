@@ -24,6 +24,9 @@ type tokenBody struct {
 }
 
 func (s *Server) register(w http.ResponseWriter, r *http.Request) {
+	if !s.within(s.authLimit, w, clientKey(r.RemoteAddr)) {
+		return
+	}
 	var body credentialsBody
 	if !readJSON(w, r, &body) {
 		return
@@ -37,6 +40,9 @@ func (s *Server) register(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	if !s.within(s.authLimit, w, clientKey(r.RemoteAddr)) {
+		return
+	}
 	var body credentialsBody
 	if !readJSON(w, r, &body) {
 		return

@@ -40,6 +40,9 @@ func newLinkBody(l link.Link) linkBody {
 }
 
 func (s *Server) createLink(w http.ResponseWriter, r *http.Request, owner string) {
+	if !s.within(s.createLimit, w, owner) {
+		return
+	}
 	var body createLinkBody
 	if !readJSON(w, r, &body) {
 		return
@@ -128,14 +131,17 @@ func (s *Server) redirect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Statistics are best-effort: a dropped click must not change the redirect.
-	_ = s.ingester.Submit(click.Click{
+	c := click.Click{
 		Code:      l.Code,
+		OwnerID:   l.OwnerID,
 		At:        s.now().UTC(),
 		IPHash:    hashIP(s.ipHashKey, r.RemoteAddr),
 		Referer:   r.Referer(),
 		UserAgent: r.UserAgent(),
-	})
+	}
+	// Statistics are best-effort: a dropped click must not change the redirect.
+	_ = s.ingester.Submit(c)
+	s.publisher.Publish(c)
 
 	w.Header().Set("Cache-Control", "private, max-age=0")
 	http.Redirect(w, r, l.Target, http.StatusFound)

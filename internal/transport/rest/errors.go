@@ -17,6 +17,7 @@ const (
 	codeAliasTaken       = "alias_taken"
 	codeEmailTaken       = "email_taken"
 	codeValidationFailed = "validation_failed"
+	codeRateLimited      = "rate_limited"
 	codeInternal         = "internal"
 )
 
@@ -25,7 +26,8 @@ const (
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, code, message := describe(err)
 	if status == http.StatusInternalServerError {
-		s.logger.Error("rest: request failed", "method", r.Method, "path", r.URL.Path, "err", err)
+		s.logger.Error("rest: request failed", "request_id", requestID(r.Context()),
+			"method", r.Method, "path", r.URL.Path, "err", err)
 	}
 	writeError(w, status, code, message)
 }
@@ -59,6 +61,8 @@ func validationMessage(err error) (string, bool) {
 		return "target must start with http:// or https://", true
 	case errors.Is(err, link.ErrInvalidTarget):
 		return "target must be a valid URL with a host", true
+	case errors.Is(err, link.ErrInternalTarget):
+		return "target must not be a local or private address", true
 	case errors.Is(err, link.ErrInvalidAlias):
 		return "alias must have 3 to 32 letters, digits, '-' or '_'", true
 	case errors.Is(err, link.ErrReservedAlias):

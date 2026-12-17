@@ -2,16 +2,23 @@ package rest
 
 import (
 	"context"
-	_ "embed"
+	"embed"
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/skskuzan/rd-linkforge/internal/auth"
 )
 
 const readinessTimeout = 2 * time.Second
 
 //go:embed openapi.yaml
 var openAPIDocument []byte
+
+// swagger holds Swagger UI 5.18.2 itself (swagger-ui-dist, Apache License 2.0), so that the documentation works without the internet.
+//
+//go:embed swagger
+var swagger embed.FS
 
 type statusBody struct {
 	Status string `json:"status"`
@@ -39,6 +46,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/links/{code}/stats", s.authorized(s.linkStats))
 	mux.HandleFunc("GET /api/v1/stats/top", s.authorized(s.topLinks))
 
+	mux.HandleFunc("GET /ws/live", s.live)
+	mux.HandleFunc("GET /api/docs", swaggerFile("index.html", "text/html; charset=utf-8"))
+	mux.HandleFunc("GET /api/docs/swagger-ui.css", swaggerFile("swagger-ui.css.gz", "text/css; charset=utf-8"))
+	mux.HandleFunc("GET /api/docs/swagger-ui-bundle.js", swaggerFile("swagger-ui-bundle.js.gz", "text/javascript; charset=utf-8"))
+
 	mux.HandleFunc("GET /{code}", s.redirect)
 
 	// The catch-all also takes known paths with another method, which the mux would
@@ -46,33 +58,40 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, codeNotFound, "no such resource")
 	})
-	return mux
+	return s.observed(mux)
 }
 
 // authorized lets a request through only with a valid bearer token, and passes the ID
 // of the caller on.
 func (s *Server) authorized(next func(w http.ResponseWriter, r *http.Request, owner string)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		owner, ok := s.caller(r)
+		claims, ok := s.claims(r.Context(), bearerToken(r))
 		if !ok {
 			writeError(w, http.StatusUnauthorized, codeUnauthorized, "a valid bearer token is required")
 			return
 		}
-		next(w, r, owner)
+		next(w, r, claims.UserID)
 	}
 }
 
-func (s *Server) caller(r *http.Request) (string, bool) {
+// bearerToken returns the token of the Authorization header, or "" without one.
+func bearerToken(r *http.Request) string {
 	scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-	token = strings.TrimSpace(token)
-	if s.verifier == nil || !strings.EqualFold(scheme, "Bearer") || token == "" {
-		return "", false
+	if !strings.EqualFold(scheme, "Bearer") {
+		return ""
 	}
-	claims, err := s.verifier.Verify(r.Context(), token)
+	return strings.TrimSpace(token)
+}
+
+func (s *Server) claims(ctx context.Context, token string) (auth.Claims, bool) {
+	if s.verifier == nil || token == "" {
+		return auth.Claims{}, false
+	}
+	claims, err := s.verifier.Verify(ctx, token)
 	if err != nil || claims.UserID == "" {
-		return "", false
+		return auth.Claims{}, false
 	}
-	return claims.UserID, true
+	return claims, true
 }
 
 func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
@@ -89,4 +108,16 @@ func (s *Server) readyz(w http.ResponseWriter, r *http.Request) {
 func (s *Server) openAPI(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/yaml")
 	_, _ = w.Write(openAPIDocument) // a failed write means that the client has gone
+}
+
+// swaggerFile serves one embedded file. A .gz file is sent as it is, because every browser
+// unpacks it, and it keeps the binary more than a megabyte smaller.
+func swaggerFile(name, contentType string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", contentType)
+		if strings.HasSuffix(name, ".gz") {
+			w.Header().Set("Content-Encoding", "gzip")
+		}
+		http.ServeFileFS(w, r, swagger, "swagger/"+name)
+	}
 }

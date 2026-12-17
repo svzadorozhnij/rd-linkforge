@@ -43,6 +43,8 @@ paths:
           $ref: '#/components/responses/Error'
         '409':
           $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /api/v1/auth/login:
     post:
       summary: Log in and get an access token
@@ -63,6 +65,8 @@ paths:
           $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
   /api/v1/links:
     post:
       summary: Create a link
@@ -87,6 +91,8 @@ paths:
           $ref: '#/components/responses/Error'
         '409':
           $ref: '#/components/responses/Error'
+        '429':
+          $ref: '#/components/responses/RateLimited'
     get:
       summary: List the links of the owner
       security:
@@ -204,6 +210,25 @@ paths:
           $ref: '#/components/responses/Error'
         '401':
           $ref: '#/components/responses/Error'
+  /ws/live:
+    get:
+      summary: Clicks on the links of the owner, live
+      description: |
+        A WebSocket. Every click arrives as one JSON text message with the fields `code`,
+        `at` (RFC 3339), `referer` and `user_agent`.
+        A client that cannot set the Authorization header, such as a browser, offers two
+        subprotocols instead: `linkforge` and `bearer.<token>`. Clicks are dropped for a
+        client that reads too slowly. The stream ends when the token expires.
+        Swagger UI cannot open WebSockets.
+      security:
+        - bearer: []
+      responses:
+        '101':
+          description: The stream is open.
+        '400':
+          $ref: '#/components/responses/Error'
+        '401':
+          $ref: '#/components/responses/Error'
   /healthz:
     get:
       summary: Is the process alive
@@ -252,6 +277,17 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    RateLimited:
+      description: Too many requests in this minute.
+      headers:
+        Retry-After:
+          description: Seconds to wait.
+          schema:
+            type: integer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
   schemas:
     Credentials:
       type: object
@@ -288,6 +324,7 @@ components:
       properties:
         target:
           type: string
+          description: An http or https URL; local and private addresses are refused.
           example: https://example.com/page
         alias:
           type: string
@@ -356,6 +393,6 @@ components:
           properties:
             code:
               type: string
-              enum: [not_found, expired, forbidden, unauthorized, alias_taken, email_taken, validation_failed, internal]
+              enum: [not_found, expired, forbidden, unauthorized, alias_taken, email_taken, validation_failed, rate_limited, internal]
             message:
               type: string
