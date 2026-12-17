@@ -14,13 +14,21 @@ test: ## Run tests with the race detector
 	cd pkg && go test -race ./...
 
 .PHONY: cover
-cover: ## Report test coverage
-	go test -coverprofile=coverage.out ./...
+cover: ## Report test coverage; needs the databases, see README
+	go test -p 1 -coverprofile=coverage.out ./...
 	go tool cover -func=coverage.out
+	cd pkg && go test -coverprofile=coverage.out ./... && go tool cover -func=coverage.out
 
 .PHONY: bench
 bench: ## Run benchmarks
 	cd pkg && go test -run '^$$' -bench . -benchmem ./...
+
+.PHONY: load
+load: ## Load test of a redirect: make load URL=http://localhost:8080/hello1
+	@test -n "$(URL)" || { echo "usage: make load URL=http://localhost:8080/CODE [RATE=5000] [DURATION=30s]"; exit 2; }
+	echo "GET $(URL)" | go run github.com/tsenart/vegeta/v12@v12.12.0 attack \
+		-rate=$(or $(RATE),5000) -duration=$(or $(DURATION),30s) -redirects=-1 \
+		| go run github.com/tsenart/vegeta/v12@v12.12.0 report
 
 .PHONY: vet
 vet: ## Run go vet
