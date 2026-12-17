@@ -33,6 +33,8 @@ services:
       LF_PG_DSN: postgres://postgres:linkforge@postgres:5432/linkforge
       LF_MONGO_URI: mongodb://mongo:27017
       LF_JWT_SECRET: 0123456789abcdef0123456789abcdef
+      LF_ADMIN_ADDR: 0.0.0.0:6060
     ports:
+      - "127.0.0.1:6060:6060" # metrics and profiles: for this machine only
       - "7070:7070"
       - "8080:8080"

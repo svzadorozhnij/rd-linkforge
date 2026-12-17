@@ -71,6 +71,7 @@ func testEnv(extra map[string]string) func(string) (string, bool) {
 		"LF_JWT_SECRET": "0123456789abcdef0123456789abcdef",
 		"LF_TCP_ADDR":   freeAddr(),
 		"LF_HTTP_ADDR":  freeAddr(),
+		"LF_ADMIN_ADDR": freeAddr(),
 	}
 	for k, v := range extra {
 		env[k] = v

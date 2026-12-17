@@ -13,7 +13,7 @@ FROM gcr.io/distroless/static:nonroot
 COPY --from=build /out/linkforged /linkforged
 # The nonroot image already runs as an unprivileged user; say it explicitly.
 USER nonroot:nonroot
-EXPOSE 7070 8080
+EXPOSE 6060 7070 8080
 # Exec form: docker stop sends SIGTERM to linkforged itself, not to a shell,
 # so the graceful shutdown runs.
 ENTRYPOINT ["/linkforged"]

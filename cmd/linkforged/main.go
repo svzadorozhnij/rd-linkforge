@@ -25,9 +25,11 @@ import (
 	"github.com/skskuzan/rd-linkforge/internal/click"
 	"github.com/skskuzan/rd-linkforge/internal/config"
 	"github.com/skskuzan/rd-linkforge/internal/link"
+	"github.com/skskuzan/rd-linkforge/internal/observability"
 	"github.com/skskuzan/rd-linkforge/internal/store/mongodb"
 	"github.com/skskuzan/rd-linkforge/internal/store/postgres"
 	"github.com/skskuzan/rd-linkforge/internal/transport"
+	"github.com/skskuzan/rd-linkforge/internal/transport/admin"
 	"github.com/skskuzan/rd-linkforge/internal/transport/rest"
 	"github.com/skskuzan/rd-linkforge/internal/transport/tcp"
 	"github.com/skskuzan/rd-linkforge/pkg/cache"
@@ -43,6 +45,10 @@ const (
 	cacheTTL = 5 * time.Minute
 	// tokenTTL is how long a login lasts.
 	tokenTTL = 15 * time.Minute
+	// authPerMinute slows down guessing passwords; each attempt also costs a bcrypt hash.
+	authPerMinute = 20
+	// createPerMinute keeps one account from filling the database.
+	createPerMinute = 300
 )
 
 const usage = "usage: linkforged (configuration comes from LF_* environment variables)"
@@ -107,14 +113,16 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	}
 	defer disconnect(client, logger)
 
-	lru, err := cache.NewLRU[string, link.Link](cfg.CacheSize, cache.WithTTL(cacheTTL))
+	links, err := cache.NewSharded[string, link.Link](cfg.CacheSize, cache.WithTTL(cacheTTL))
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "create cache:", err)
 		return 1
 	}
+	metrics := observability.NewPrometheus()
 	svc := link.NewService(
 		postgres.NewLinkStore(pool),
-		link.WithCache(lru),
+		link.WithCache(links),
+		link.WithMetrics(metrics),
 		link.WithCodeGenerator(shortid.NewCodeGenerator(rand.Reader)),
 	)
 
@@ -126,7 +134,13 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	accounts := auth.NewService(postgres.NewUserStore(pool), tokens)
 
 	counters := click.NewCounters()
-	pipeline := click.NewPipeline(clicks, click.WithSink(counters))
+	// Before the first new click, or it could be counted twice.
+	if err := restoreCounters(ctx, clicks, counters); err != nil {
+		counters.Close()
+		_, _ = fmt.Fprintln(stderr, "restore statistics:", err)
+		return 1
+	}
+	pipeline := click.NewPipeline(clicks, click.WithSink(counters), click.WithMetrics(metrics))
 	pipeline.Start()
 
 	servers := []transport.Server{
@@ -136,12 +150,17 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 			rest.WithAccounts(accounts),
 			rest.WithIngester(pipeline),
 			rest.WithAggregator(counters),
+			rest.WithPublisher(click.NewHub()),
+			rest.WithMetrics(metrics),
+			rest.WithRateLimits(authPerMinute, createPerMinute),
 			rest.WithIPHashKey(ipHashKey(cfg.JWTSecret)),
 			rest.WithReadiness(func(ctx context.Context) error {
 				return errors.Join(pool.Ping(ctx), client.Ping(ctx, nil))
 			}),
 			rest.WithLogger(logger),
 		),
+		// Last, so that the metrics stay readable while the others stop.
+		admin.NewServer(cfg.AdminAddr, metrics.Handler(), logger),
 	}
 
 	for _, srv := range servers {
@@ -163,6 +182,15 @@ func run(ctx context.Context, args []string, env func(string) (string, bool), st
 	}
 	logger.Info("stopped")
 	return 0
+}
+
+// restoreCounters counts the clicks that earlier runs have stored.
+func restoreCounters(ctx context.Context, clicks *mongodb.ClickStore, counters *click.Counters) error {
+	totals, err := clicks.HourTotals(ctx)
+	if err != nil {
+		return err
+	}
+	return counters.Restore(ctx, totals)
 }
 
 // shutdown stops the parts in the order in which a click travels: without servers no new
