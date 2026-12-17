@@ -60,6 +60,21 @@ func (c *Counters) Add(batch []Click) {
 	}
 }
 
+// Restore adds counts that were computed earlier, such as those of the stored clicks at
+// startup. Restoring the same clicks twice counts them twice.
+func (c *Counters) Restore(ctx context.Context, totals []HourTotal) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := query(ctx, c, func(counts hourCounts) struct{} {
+		for _, t := range totals {
+			addCount(counts, t.Code, t.Hour, t.Clicks)
+		}
+		return struct{}{}
+	})
+	return err
+}
+
 func (c *Counters) Series(ctx context.Context, code string, w Window, g Granularity) ([]Bucket, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -116,14 +131,18 @@ func query[T any](ctx context.Context, c *Counters, compute func(hourCounts) T) 
 
 func addClicks(counts hourCounts, batch []Click) {
 	for _, cl := range batch {
-		if cl.Code == "" {
-			continue
-		}
-		if counts[cl.Code] == nil {
-			counts[cl.Code] = make(map[time.Time]int64)
-		}
-		counts[cl.Code][cl.At.UTC().Truncate(time.Hour)]++
+		addCount(counts, cl.Code, cl.At, 1)
 	}
+}
+
+func addCount(counts hourCounts, code string, at time.Time, n int64) {
+	if code == "" {
+		return
+	}
+	if counts[code] == nil {
+		counts[code] = make(map[time.Time]int64)
+	}
+	counts[code][at.UTC().Truncate(time.Hour)] += n
 }
 
 // inWindow selects an hour bucket by its start: From <= start < To.

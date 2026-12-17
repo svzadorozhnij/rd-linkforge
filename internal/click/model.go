@@ -8,6 +8,7 @@ import "time"
 // carried; the transport edge hashes them into IPHash.
 type Click struct {
 	Code      string
+	OwnerID   string // who owns the link; routes live events and is not stored
 	At        time.Time
 	IPHash    string
 	Referer   string
@@ -33,6 +34,13 @@ type Window struct {
 // Bucket is one point of a click time series.
 type Bucket struct {
 	Start  time.Time
+	Clicks int64
+}
+
+// HourTotal is the number of clicks on one link in the hour that starts at Hour.
+type HourTotal struct {
+	Code   string
+	Hour   time.Time
 	Clicks int64
 }
 

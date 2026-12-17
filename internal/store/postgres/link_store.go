@@ -16,6 +16,10 @@ import (
 // uniqueViolation is the SQLSTATE PostgreSQL reports when a unique index rejects a row.
 const uniqueViolation = "23505"
 
+// untranslatableText is the SQLSTATE for text that PostgreSQL cannot hold: a zero byte or
+// broken UTF-8.
+const untranslatableText = "22021"
+
 // linkCodeConstraint is the name PostgreSQL gives the UNIQUE constraint on links.code.
 const linkCodeConstraint = "links_code_key"
 
@@ -71,13 +75,20 @@ func (s *LinkStore) ByCode(ctx context.Context, code string) (link.Link, error) 
 		code,
 	)
 	l, err := scanLink(row)
-	if errors.Is(err, pgx.ErrNoRows) {
+	if noSuchRow(err) {
 		return link.Link{}, fmt.Errorf("find link %q: %w", code, link.ErrNotFound)
 	}
 	if err != nil {
 		return link.Link{}, fmt.Errorf("find link %q: %w", code, err)
 	}
 	return l, nil
+}
+
+// noSuchRow reports that a lookup by text found nothing. A value that PostgreSQL cannot hold
+// counts as well: no row can have it, so it is a miss and not a failure of the database.
+func noSuchRow(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.Is(err, pgx.ErrNoRows) || errors.As(err, &pgErr) && pgErr.Code == untranslatableText
 }
 
 // ListByOwner returns the owner's links with an ID above the page cursor, in ID order.

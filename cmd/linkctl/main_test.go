@@ -165,7 +165,7 @@ func TestUsageErrors(t *testing.T) {
 			}
 		})
 	}
-	code, stdout, stderr := callCLI(t, t.Context(), nil, nil)
+	code, _, stderr := callCLI(t, t.Context(), nil, nil)
 	for _, part := range []string{
 		"import -in FILE -db FILE", "export -db FILE [-out FILE]", "resolve [-addr HOST:PORT] CODE", "config", "version",
 	} {
@@ -173,7 +173,7 @@ func TestUsageErrors(t *testing.T) {
 			t.Errorf("usage message %q (code %d) does not mention %q", stderr, code, part)
 		}
 	}
-	code, stdout, stderr = callCLI(t, t.Context(), []string{"version"}, map[string]string{"LF_LOG_LEVEL": "private-invalid-level"})
+	code, stdout, stderr := callCLI(t, t.Context(), []string{"version"}, map[string]string{"LF_LOG_LEVEL": "private-invalid-level"})
 	if code != 2 || stdout != "" || !strings.Contains(stderr, "LF_LOG_LEVEL") || strings.Contains(stderr, "private-invalid-level") {
 		t.Fatalf("invalid log level: code %d, stdout %q, stderr %q", code, stdout, stderr)
 	}

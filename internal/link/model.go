@@ -5,6 +5,7 @@ package link
 import (
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -14,6 +15,8 @@ import (
 var (
 	ErrEmptyTarget       = errors.New("link: empty target")
 	ErrUnsupportedScheme = errors.New("link: unsupported scheme")
+	ErrInvalidTarget     = errors.New("link: target is not a valid URL with a host")
+	ErrInternalTarget    = errors.New("link: target is an internal address")
 	ErrNotFound          = errors.New("link: not found")
 	ErrAliasTaken        = errors.New("link: alias already taken")
 	ErrInvalidAlias      = errors.New("link: invalid alias")
@@ -56,6 +59,14 @@ func New(id uint64, target string) (Link, error) {
 	}
 	if hasError {
 		return Link{}, ErrUnsupportedScheme
+	}
+	// The parse error quotes the target, which may hold credentials, so it is dropped.
+	u, err := url.Parse(target)
+	if err != nil || u.Hostname() == "" {
+		return Link{}, ErrInvalidTarget
+	}
+	if isInternalHost(u.Hostname()) {
+		return Link{}, ErrInternalTarget
 	}
 	result := Link{ID: id,
 		Code:      base62.EncodeWidth(id, 6),
