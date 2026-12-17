@@ -108,3 +108,39 @@ func (s *ClickStore) Range(ctx context.Context, code string, w click.Window) ([]
 	}
 	return clicks, nil
 }
+
+// HourTotals counts all stored clicks by link and UTC hour, in no particular order.
+func (s *ClickStore) HourTotals(ctx context.Context) ([]click.HourTotal, error) {
+	cur, err := s.clicks.Aggregate(ctx, mongo.Pipeline{
+		{{Key: "$group", Value: bson.D{
+			{Key: "_id", Value: bson.D{
+				{Key: "code", Value: "$code"},
+				{Key: "hour", Value: bson.D{{Key: "$dateTrunc", Value: bson.D{
+					{Key: "date", Value: "$ts"},
+					{Key: "unit", Value: "hour"},
+				}}}},
+			}},
+			{Key: "clicks", Value: bson.D{{Key: "$sum", Value: int64(1)}}},
+		}}},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("count clicks: %w", err)
+	}
+
+	var docs []struct {
+		ID struct {
+			Code string    `bson:"code"`
+			Hour time.Time `bson:"hour"`
+		} `bson:"_id"`
+		Clicks int64 `bson:"clicks"`
+	}
+	if err := cur.All(ctx, &docs); err != nil {
+		return nil, fmt.Errorf("read click counts: %w", err)
+	}
+
+	totals := make([]click.HourTotal, len(docs))
+	for i, d := range docs {
+		totals[i] = click.HourTotal{Code: d.ID.Code, Hour: d.ID.Hour.UTC(), Clicks: d.Clicks}
+	}
+	return totals, nil
+}
